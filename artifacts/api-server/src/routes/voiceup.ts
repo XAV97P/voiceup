@@ -1,14 +1,25 @@
 import { Router } from "express";
 import multer from "multer";
-import { openai, speechToText, detectAudioFormat, convertToWav } from "@workspace/integrations-openai-ai-server/audio";
+import { openai, transcribeAudio } from "@workspace/integrations-openai-ai-server/audio";
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
-function mimeToFormat(mimeType: string): "wav" | "mp3" | "webm" {
-  if (mimeType.includes("wav")) return "wav";
-  if (mimeType.includes("mp3") || mimeType.includes("mpeg")) return "mp3";
-  return "webm";
+/** Map MIME type to a filename extension OpenAI Whisper accepts. */
+function resolveFilename(originalname: string, mimeType: string): string {
+  // Prefer the original filename extension if it looks valid
+  const ext = originalname.split(".").pop()?.toLowerCase();
+  const supported = ["mp3", "mp4", "m4a", "wav", "webm", "ogg", "flac", "mpeg", "mpga"];
+  if (ext && supported.includes(ext)) return originalname;
+
+  // Fall back to deriving from MIME type
+  if (mimeType.includes("wav")) return "audio.wav";
+  if (mimeType.includes("mp3") || mimeType.includes("mpeg")) return "audio.mp3";
+  if (mimeType.includes("mp4")) return "audio.mp4";
+  if (mimeType.includes("m4a")) return "audio.m4a";
+  if (mimeType.includes("ogg")) return "audio.ogg";
+  if (mimeType.includes("flac")) return "audio.flac";
+  return "audio.webm";
 }
 
 router.post("/voiceup/transcribe", upload.single("audio"), async (req, res) => {
@@ -18,31 +29,12 @@ router.post("/voiceup/transcribe", upload.single("audio"), async (req, res) => {
       return;
     }
 
-    const buffer = req.file.buffer;
-    const mimeType = req.file.mimetype || "audio/webm";
+    const { buffer, originalname, mimetype } = req.file;
+    const filename = resolveFilename(originalname || "audio", mimetype || "audio/webm");
 
-    const detectedFormat = detectAudioFormat(buffer);
-    let workingBuffer = buffer;
-    let format: "wav" | "mp3" | "webm" = "webm";
+    const transcript = await transcribeAudio(buffer, filename, mimetype || undefined);
 
-    if (detectedFormat === "wav") {
-      format = "wav";
-    } else if (detectedFormat === "mp3") {
-      format = "mp3";
-    } else if (detectedFormat === "mp4" || detectedFormat === "ogg" || detectedFormat === "unknown") {
-      workingBuffer = await convertToWav(buffer);
-      format = "wav";
-    } else {
-      format = mimeToFormat(mimeType);
-    }
-
-    const transcript = await speechToText(workingBuffer, format);
-
-    res.json({
-      transcript,
-      duration: null,
-      words: [],
-    });
+    res.json({ transcript, duration: null, words: [] });
   } catch (err) {
     req.log.error({ err }, "Transcription failed");
     res.status(500).json({ error: "Transcription failed" });

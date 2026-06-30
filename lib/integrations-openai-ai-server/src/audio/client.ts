@@ -229,6 +229,26 @@ export async function speechToText(
   return response.text;
 }
 
+/**
+ * Transcribe any audio buffer by sending it directly to OpenAI Whisper.
+ * Supports all OpenAI-supported formats: mp3, mp4, m4a, wav, webm, ogg, flac.
+ * Does NOT require ffmpeg — audio is sent as-is.
+ */
+export async function transcribeAudio(
+  audioBuffer: Buffer,
+  filename: string,
+  mimeType?: string
+): Promise<string> {
+  const options = mimeType ? { type: mimeType } : undefined;
+  const file = await toFile(audioBuffer, filename, options);
+  const response = await openai.audio.transcriptions.create({
+    file,
+    model: "gpt-4o-mini-transcribe",
+    response_format: "json",
+  });
+  return response.text;
+}
+
 /** Streaming Speech-to-Text. */
 export async function speechToTextStream(
   audioBuffer: Buffer,
