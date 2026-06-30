@@ -61,12 +61,12 @@ router.post("/voiceup/segment", async (req, res) => {
         {
           role: "system",
           content: `You are an expert at analysing voice note transcripts and identifying meaningful conversation topics.
-Split the transcript into meaningful, coherent topics. Each topic should represent a distinct subject, idea, or thread in the conversation.
+Split the transcript into as many topics as naturally exist — do not merge or collapse distinct subjects, and do not artificially limit the number of topics. Every meaningful shift in subject, question, or idea warrants its own topic.
 Return a JSON array only — no markdown, no explanation, just a raw JSON array.
 Each item in the array must have exactly these fields:
 - id: a unique string like "topic-1", "topic-2", etc.
 - title: a short (3-6 word) descriptive title
-- summary: 1-2 sentences summarising what is discussed in this topic
+- summary: 2-4 concise bullet points (each starting with "• ") covering the key points raised in this topic
 - start_time: approximate start time in seconds (number or null if not determinable)
 - end_time: approximate end time in seconds (number or null if not determinable)
 - transcript_segment: the verbatim portion of the transcript belonging to this topic
