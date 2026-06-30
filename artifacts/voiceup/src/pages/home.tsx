@@ -9,12 +9,6 @@ import { Topic } from "@workspace/api-client-react/src/generated/api.schemas";
 import { Loader2, Download, Share2, FileAudio, RotateCcw } from "lucide-react";
 import { createWavFile } from "@/lib/audio-utils";
 
-interface WhisperSegment {
-  start: number;
-  end: number;
-  text: string;
-}
-
 export default function Home() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -38,6 +32,22 @@ export default function Home() {
     setDownloadDone(false);
   };
 
+  /** Read audio duration from the browser before calling the API. */
+  const getAudioDuration = (file: File): Promise<number | null> =>
+    new Promise((resolve) => {
+      const audio = new Audio();
+      const url = URL.createObjectURL(file);
+      audio.addEventListener("loadedmetadata", () => {
+        URL.revokeObjectURL(url);
+        resolve(isFinite(audio.duration) ? audio.duration : null);
+      });
+      audio.addEventListener("error", () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      });
+      audio.src = url;
+    });
+
   const handleUpload = async (uploadedFile: File) => {
     setAudioUrl(URL.createObjectURL(uploadedFile));
     setIsTranscribing(true);
@@ -48,21 +58,18 @@ export default function Home() {
     setDownloadDone(false);
 
     try {
+      // Read duration and transcribe in parallel
       const formData = new FormData();
       formData.append("audio", uploadedFile);
 
-      const transcribeRes = await fetch("/api/voiceup/transcribe", {
-        method: "POST",
-        body: formData,
-      });
+      const [duration, transcribeRes] = await Promise.all([
+        getAudioDuration(uploadedFile),
+        fetch("/api/voiceup/transcribe", { method: "POST", body: formData }),
+      ]);
 
-      const transcribeData: {
-        transcript: string;
-        duration: number | null;
-        whisperSegments: WhisperSegment[];
-      } = transcribeRes.ok
+      const transcribeData: { transcript: string } = transcribeRes.ok
         ? await transcribeRes.json()
-        : { transcript: "", duration: null, whisperSegments: [] };
+        : { transcript: "" };
 
       setTranscript(transcribeData.transcript);
       setIsTranscribing(false);
@@ -73,8 +80,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           transcript: transcribeData.transcript,
-          duration: transcribeData.duration,
-          whisperSegments: transcribeData.whisperSegments,
+          duration,
         }),
       });
 
