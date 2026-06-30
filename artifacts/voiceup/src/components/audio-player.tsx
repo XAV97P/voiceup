@@ -58,7 +58,7 @@ export function AudioPlayer({ url, onTimeUpdate, segment, onUserInteraction, lab
 
   // User dragging the scrub bar also clears the segment constraint
   const handleProgressClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!audioRef.current || !duration) return;
+    if (!audioRef.current || !duration || !isFinite(duration)) return;
     segmentEndRef.current = null;
     onUserInteraction?.();
     const rect = e.currentTarget.getBoundingClientRect();

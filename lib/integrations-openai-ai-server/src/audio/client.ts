@@ -249,6 +249,55 @@ export async function transcribeAudio(
   return response.text;
 }
 
+export interface WhisperSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TranscriptionVerbose {
+  text: string;
+  duration: number;
+  segments: WhisperSegment[];
+}
+
+/**
+ * Transcribe audio and return real per-segment timestamps via verbose_json.
+ * Use this when you need accurate start/end times for each portion of speech.
+ */
+export async function transcribeAudioVerbose(
+  audioBuffer: Buffer,
+  filename: string,
+  mimeType?: string
+): Promise<TranscriptionVerbose> {
+  const options = mimeType ? { type: mimeType } : undefined;
+  const file = await toFile(audioBuffer, filename, options);
+  const response = await openai.audio.transcriptions.create({
+    file,
+    model: "gpt-4o-mini-transcribe",
+    response_format: "verbose_json",
+    timestamp_granularities: ["segment"],
+  } as Parameters<typeof openai.audio.transcriptions.create>[0]);
+
+  const raw = response as unknown as {
+    text: string;
+    duration?: number;
+    segments?: Array<{ start: number; end: number; text: string }>;
+  };
+
+  const segments: WhisperSegment[] = (raw.segments ?? []).map((s) => ({
+    start: s.start,
+    end: s.end,
+    text: s.text.trim(),
+  }));
+
+  return {
+    text: raw.text,
+    duration: raw.duration ?? 0,
+    segments,
+  };
+}
+
 /** Streaming Speech-to-Text. */
 export async function speechToTextStream(
   audioBuffer: Buffer,

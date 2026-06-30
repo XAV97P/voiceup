@@ -11,4 +11,7 @@ export {
   speechToText,
   speechToTextStream,
   transcribeAudio,
+  transcribeAudioVerbose,
+  type WhisperSegment,
+  type TranscriptionVerbose,
 } from "./client";

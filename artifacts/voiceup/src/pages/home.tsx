@@ -5,27 +5,38 @@ import { TopicCard } from "@/components/topic-card";
 import { ReplyRecorder } from "@/components/reply-recorder";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useSegmentTopics } from "@workspace/api-client-react";
 import { Topic } from "@workspace/api-client-react/src/generated/api.schemas";
-import { Loader2, Download, Share2, FileAudio } from "lucide-react";
+import { Loader2, Download, Share2, FileAudio, RotateCcw } from "lucide-react";
 import { createWavFile } from "@/lib/audio-utils";
+
+interface WhisperSegment {
+  start: number;
+  end: number;
+  text: string;
+}
 
 export default function Home() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcript, setTranscript] = useState<string | null>(null);
-
   const [isSegmenting, setIsSegmenting] = useState(false);
   const [topics, setTopics] = useState<Topic[]>([]);
-
-  // Active segment: null = free playback, set = locked to topic range
   const [activeSegment, setActiveSegment] = useState<AudioSegment | null>(null);
   const [activeTopicTitle, setActiveTopicTitle] = useState<string | null>(null);
-
   const [replies, setReplies] = useState<Record<string, Blob>>({});
+  const [downloadDone, setDownloadDone] = useState(false);
 
-  const segmentTopicsMutation = useSegmentTopics();
+  const resetToHome = () => {
+    setAudioUrl(null);
+    setIsTranscribing(false);
+    setTranscript(null);
+    setIsSegmenting(false);
+    setTopics([]);
+    setActiveSegment(null);
+    setActiveTopicTitle(null);
+    setReplies({});
+    setDownloadDone(false);
+  };
 
   const handleUpload = async (uploadedFile: File) => {
     setAudioUrl(URL.createObjectURL(uploadedFile));
@@ -34,34 +45,42 @@ export default function Home() {
     setTopics([]);
     setActiveSegment(null);
     setActiveTopicTitle(null);
+    setDownloadDone(false);
 
     try {
       const formData = new FormData();
       formData.append("audio", uploadedFile);
 
-      const response = await fetch("/api/voiceup/transcribe", {
+      const transcribeRes = await fetch("/api/voiceup/transcribe", {
         method: "POST",
         body: formData,
       });
 
-      const data = response.ok
-        ? await response.json()
-        : { transcript: "", duration: null };
+      const transcribeData: {
+        transcript: string;
+        duration: number | null;
+        whisperSegments: WhisperSegment[];
+      } = transcribeRes.ok
+        ? await transcribeRes.json()
+        : { transcript: "", duration: null, whisperSegments: [] };
 
-      setTranscript(data.transcript);
+      setTranscript(transcribeData.transcript);
       setIsTranscribing(false);
       setIsSegmenting(true);
 
-      segmentTopicsMutation.mutate(
-        { data: { transcript: data.transcript, duration: data.duration } },
-        {
-          onSuccess: (res) => {
-            setTopics(res.topics);
-            setIsSegmenting(false);
-          },
-          onError: () => setIsSegmenting(false),
-        }
-      );
+      const segmentRes = await fetch("/api/voiceup/segment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transcript: transcribeData.transcript,
+          duration: transcribeData.duration,
+          whisperSegments: transcribeData.whisperSegments,
+        }),
+      });
+
+      const segmentData = segmentRes.ok ? await segmentRes.json() : { topics: [] };
+      setTopics(segmentData.topics ?? []);
+      setIsSegmenting(false);
     } catch {
       setIsTranscribing(false);
       setIsSegmenting(false);
@@ -69,7 +88,6 @@ export default function Home() {
   };
 
   const handlePlaySegment = (start: number, end: number | null, title: string) => {
-    // Pass a new object reference each time so the useEffect in AudioPlayer fires
     setActiveSegment({ start, end });
     setActiveTopicTitle(title);
   };
@@ -104,6 +122,7 @@ export default function Home() {
       a.download = "voiceup-reply.wav";
       a.click();
       URL.revokeObjectURL(url);
+      setDownloadDone(true);
     } catch {
       alert("Failed to combine audio files.");
     }
@@ -112,6 +131,7 @@ export default function Home() {
   const handleWhatsAppShare = () => {
     const text = encodeURIComponent("I've recorded a voice reply for you. Check it out on VoiceUP!");
     window.open(`https://wa.me/?text=${text}`, "_blank");
+    setDownloadDone(true);
   };
 
   return (
@@ -119,10 +139,31 @@ export default function Home() {
       {/* App header */}
       <header className="border-b bg-card z-40 relative">
         <div className="container max-w-4xl mx-auto px-4 py-4 flex items-center gap-2">
-          <div className="bg-primary text-primary-foreground p-1.5 rounded-lg">
-            <FileAudio className="w-5 h-5" />
-          </div>
-          <h1 className="font-bold text-xl tracking-tight">VoiceUP</h1>
+          <button
+            onClick={resetToHome}
+            className="flex items-center gap-2 hover:opacity-75 transition-opacity"
+            data-testid="button-logo-home"
+            aria-label="Go to home"
+          >
+            <div className="bg-primary text-primary-foreground p-1.5 rounded-lg">
+              <FileAudio className="w-5 h-5" />
+            </div>
+            <h1 className="font-bold text-xl tracking-tight">VoiceUP</h1>
+          </button>
+
+          {/* Start over button — visible once audio is loaded */}
+          {audioUrl && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto text-muted-foreground"
+              onClick={resetToHome}
+              data-testid="button-start-over-header"
+            >
+              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+              Start over
+            </Button>
+          )}
         </div>
       </header>
 
@@ -130,7 +171,7 @@ export default function Home() {
       {audioUrl && (
         <div className="sticky top-0 z-30 bg-background/95 backdrop-blur-sm border-b shadow-sm">
           <div className="container max-w-4xl mx-auto px-4 py-3">
-            <div className="flex items-center gap-3 mb-1">
+            <div className="mb-1">
               <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Original Message
               </span>
@@ -149,9 +190,9 @@ export default function Home() {
         {!audioUrl ? (
           <div className="max-w-xl mx-auto mt-12">
             <div className="text-center mb-8">
-              <h2 className="text-3xl font-bold mb-3 tracking-tight">Structured Voice Replies</h2>
+              <h2 className="text-3xl font-bold mb-3 tracking-tight">Break Down Long Voice Notes</h2>
               <p className="text-lg text-muted-foreground">
-                Upload a voice note. We'll transcribe it, break it into topics, and let you reply point by point.
+                We transcribe, organise and summarise every point so you can respond thoughtfully
               </p>
             </div>
             <AudioUpload onUpload={handleUpload} />
@@ -221,7 +262,7 @@ export default function Home() {
 
             {/* Right column: replies panel */}
             <div className="md:col-span-5">
-              <div className="sticky top-[88px]">
+              <div className="sticky top-[100px]">
                 <section className="bg-card border rounded-xl p-5 shadow-sm">
                   <h2 className="font-semibold text-lg mb-4 flex items-center justify-between">
                     <span>Your Replies</span>
@@ -283,6 +324,24 @@ export default function Home() {
                         >
                           <Share2 className="w-4 h-4 mr-2" /> Share on WhatsApp
                         </Button>
+
+                        {/* Start over prompt — appears after download or share */}
+                        {downloadDone && (
+                          <div className="pt-2 border-t text-center space-y-2">
+                            <p className="text-sm text-muted-foreground">
+                              Ready to reply to another message?
+                            </p>
+                            <Button
+                              variant="secondary"
+                              className="w-full"
+                              onClick={resetToHome}
+                              data-testid="button-start-over-replies"
+                            >
+                              <RotateCcw className="w-4 h-4 mr-2" />
+                              Start over
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
