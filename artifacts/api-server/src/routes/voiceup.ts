@@ -1,10 +1,15 @@
 import { Router } from "express";
 import multer from "multer";
-import { toFile } from "openai";
-import { openai } from "@workspace/integrations-openai-ai-server/audio";
+import { openai, speechToText, detectAudioFormat, convertToWav } from "@workspace/integrations-openai-ai-server/audio";
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+
+function mimeToFormat(mimeType: string): "wav" | "mp3" | "webm" {
+  if (mimeType.includes("wav")) return "wav";
+  if (mimeType.includes("mp3") || mimeType.includes("mpeg")) return "mp3";
+  return "webm";
+}
 
 router.post("/voiceup/transcribe", upload.single("audio"), async (req, res) => {
   try {
@@ -14,19 +19,27 @@ router.post("/voiceup/transcribe", upload.single("audio"), async (req, res) => {
     }
 
     const buffer = req.file.buffer;
-    const originalName = req.file.originalname || "audio.webm";
     const mimeType = req.file.mimetype || "audio/webm";
 
-    const audioFile = await toFile(buffer, originalName, { type: mimeType });
+    const detectedFormat = detectAudioFormat(buffer);
+    let workingBuffer = buffer;
+    let format: "wav" | "mp3" | "webm" = "webm";
 
-    const transcription = await openai.audio.transcriptions.create({
-      file: audioFile,
-      model: "gpt-4o-mini-transcribe",
-      response_format: "json",
-    });
+    if (detectedFormat === "wav") {
+      format = "wav";
+    } else if (detectedFormat === "mp3") {
+      format = "mp3";
+    } else if (detectedFormat === "mp4" || detectedFormat === "ogg" || detectedFormat === "unknown") {
+      workingBuffer = await convertToWav(buffer);
+      format = "wav";
+    } else {
+      format = mimeToFormat(mimeType);
+    }
+
+    const transcript = await speechToText(workingBuffer, format);
 
     res.json({
-      transcript: transcription.text,
+      transcript,
       duration: null,
       words: [],
     });
@@ -45,7 +58,9 @@ router.post("/voiceup/segment", async (req, res) => {
       return;
     }
 
-    const durationHint = duration ? `The total audio duration is approximately ${Math.round(duration)} seconds.` : "";
+    const durationHint = duration
+      ? `The total audio duration is approximately ${Math.round(duration)} seconds.`
+      : "";
 
     const completion = await openai.chat.completions.create({
       model: "gpt-5.4",
@@ -67,10 +82,7 @@ Each item in the array must have exactly these fields:
         },
         {
           role: "user",
-          content: `Please split this transcript into meaningful conversation topics. ${durationHint}
-
-Transcript:
-${transcript}`,
+          content: `Please split this transcript into meaningful conversation topics. ${durationHint}\n\nTranscript:\n${transcript}`,
         },
       ],
     });
