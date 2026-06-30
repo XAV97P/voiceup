@@ -27,38 +27,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
 
-  /voiceup/transcribe:
-    post:
-      operationId: transcribeAudio
-      tags: [voiceup]
-      summary: Transcribe audio file
-      description: Upload an audio file and receive a full transcript with word-level timestamps
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              $ref: "#/components/schemas/TranscribeInput"
-      responses:
-        "200":
-          description: Transcription result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TranscriptionResult"
-        "400":
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "500":
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
   /voiceup/segment:
     post:
       operationId: segmentTopics
@@ -108,47 +76,6 @@ components:
           type: string
       required:
         - error
-
-    TranscribeInput:
-      type: object
-      properties:
-        audio:
-          type: string
-          format: binary
-          description: Audio file (mp3, m4a, wav, webm, ogg, etc.)
-      required:
-        - audio
-
-    TranscriptionResult:
-      type: object
-      properties:
-        transcript:
-          type: string
-          description: Full transcript text
-        duration:
-          type: ["number", "null"]
-          description: Duration of the audio in seconds
-        words:
-          type: array
-          items:
-            $ref: "#/components/schemas/WordTimestamp"
-          description: Word-level timestamps if available
-      required:
-        - transcript
-
-    WordTimestamp:
-      type: object
-      properties:
-        word:
-          type: string
-        start:
-          type: number
-        end:
-          type: number
-      required:
-        - word
-        - start
-        - end
 
     SegmentInput:
       type: object
