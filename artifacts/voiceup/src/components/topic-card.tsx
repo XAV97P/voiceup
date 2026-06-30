@@ -7,20 +7,18 @@ import { ReplyRecorder } from "./reply-recorder";
 
 interface TopicCardProps {
   topic: Topic;
-  onPlaySegment: (time: number) => void;
+  onPlaySegment: (start: number, end: number | null) => void;
   onSaveReply: (id: string, blob: Blob) => void;
   existingReply?: Blob;
 }
 
 function parseSummaryBullets(summary: string): string[] {
-  // If the summary already uses bullet markers, split on them
   if (summary.includes("•")) {
     return summary
       .split("•")
       .map((s) => s.trim())
       .filter(Boolean);
   }
-  // Otherwise split on sentence boundaries
   return summary
     .split(/(?<=\.)\s+/)
     .map((s) => s.trim())
@@ -29,8 +27,8 @@ function parseSummaryBullets(summary: string): string[] {
 
 export function TopicCard({ topic, onPlaySegment, onSaveReply, existingReply }: TopicCardProps) {
   const [transcriptOpen, setTranscriptOpen] = useState(false);
-
   const bullets = parseSummaryBullets(topic.summary);
+  const hasTimestamp = topic.start_time != null;
 
   return (
     <Card className="mb-4 overflow-hidden border-border/50 shadow-sm hover:shadow-md transition-shadow">
@@ -58,12 +56,12 @@ export function TopicCard({ topic, onPlaySegment, onSaveReply, existingReply }: 
           </div>
 
           {/* Play segment button */}
-          {topic.start_time != null && (
+          {hasTimestamp && (
             <Button
               variant="secondary"
               size="sm"
               className="flex-shrink-0"
-              onClick={() => onPlaySegment(topic.start_time!)}
+              onClick={() => onPlaySegment(topic.start_time!, topic.end_time ?? null)}
               data-testid={`button-play-topic-${topic.id}`}
             >
               <Play className="w-3.5 h-3.5 mr-1.5" /> Play Segment
