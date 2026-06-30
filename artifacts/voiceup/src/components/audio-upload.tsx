@@ -35,10 +35,23 @@ export function AudioUpload({ onUpload }: AudioUploadProps) {
   };
 
   const handleFile = (file: File) => {
-    if (file.type.startsWith("audio/")) {
+    // iOS Safari can report audio files as "video/mp4" (Voice Memos) or with an
+    // empty MIME type. Fall back to checking the file extension so iOS users are
+    // not incorrectly rejected.
+    const AUDIO_EXTENSIONS = new Set([
+      "mp3", "m4a", "mp4", "wav", "aac", "ogg", "flac", "webm", "mpga", "mpeg", "caf",
+    ]);
+    const ext = (file.name.split(".").pop() ?? "").toLowerCase();
+    const isAudioMime =
+      file.type.startsWith("audio/") ||
+      file.type === "video/mp4" || // iOS Voice Memos
+      file.type === "";             // iOS sometimes omits the MIME type entirely
+    const isAudioExt = AUDIO_EXTENSIONS.has(ext);
+
+    if (isAudioMime || isAudioExt) {
       onUpload(file);
     } else {
-      alert("Please upload an audio file.");
+      alert("Please upload an audio file (MP3, M4A, WAV, etc.).");
     }
   };
 
@@ -67,7 +80,7 @@ export function AudioUpload({ onUpload }: AudioUploadProps) {
         type="file"
         ref={fileInputRef}
         onChange={handleFileChange}
-        accept="audio/*"
+        accept="audio/*,video/mp4,.mp3,.m4a,.mp4,.wav,.aac,.ogg,.flac,.webm,.caf"
         className="hidden"
         data-testid="input-audio-file"
       />
@@ -79,7 +92,7 @@ export function AudioUpload({ onUpload }: AudioUploadProps) {
       </Button>
       <div className="mt-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
         <FileAudio className="w-4 h-4" />
-        <span>Supports MP3, WAV, M4A, WEBM</span>
+        <span>Supports MP3, M4A, WAV, WEBM — including Voice Memos</span>
       </div>
     </div>
   );
