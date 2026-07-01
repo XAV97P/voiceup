@@ -8,6 +8,9 @@ interface ReplyRecorderProps {
   id: string;
   onSave: (id: string, blob: Blob) => void;
   existingBlob?: Blob;
+  isGloballyRecording?: boolean;
+  onRecordingStart?: () => void;
+  onRecordingStop?: () => void;
 }
 
 function formatTime(seconds: number) {
@@ -16,7 +19,14 @@ function formatTime(seconds: number) {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) {
+export function ReplyRecorder({
+  id,
+  onSave,
+  existingBlob,
+  isGloballyRecording = false,
+  onRecordingStart,
+  onRecordingStop,
+}: ReplyRecorderProps) {
   const {
     recorderState,
     isRecording,
@@ -35,6 +45,7 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
   const handleStart = () => {
     startRecording();
     setAudioUrl(null);
+    onRecordingStart?.();
   };
 
   const handleStop = async () => {
@@ -42,9 +53,10 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
     const url = URL.createObjectURL(blob);
     setAudioUrl(url);
     onSave(id, blob);
+    onRecordingStop?.();
   };
 
-  if (audioUrl && recorderState === 'idle') {
+  if (audioUrl && recorderState === "idle") {
     return (
       <div className="space-y-3 mt-4 bg-muted/30 p-3 rounded-lg border border-border/50">
         <div className="flex justify-between items-center mb-1">
@@ -57,6 +69,7 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
             onClick={handleStart}
             className="h-7 text-xs"
             data-testid={`button-rerecord-${id}`}
+            disabled={isGloballyRecording}
           >
             <RotateCcw className="w-3 h-3 mr-1" /> Re-record
           </Button>
@@ -77,12 +90,9 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
       >
         <div
           className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-            isPaused
-              ? "bg-amber-500"
-              : "bg-destructive animate-pulse"
+            isPaused ? "bg-amber-500" : "bg-destructive animate-pulse"
           }`}
         />
-
         <span
           className={`text-sm font-mono font-medium tabular-nums flex-shrink-0 ${
             isPaused ? "text-amber-600" : "text-destructive"
@@ -90,13 +100,10 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
         >
           {formatTime(recordingTime)}
         </span>
-
         <span className={`text-xs flex-shrink-0 ${isPaused ? "text-amber-600" : "text-destructive/70"}`}>
-          {isPaused ? "Paused — collect your thoughts" : "Recording"}
+          {isPaused ? "Paused" : "Recording"}
         </span>
-
         <div className="flex-1" />
-
         {isPaused ? (
           <Button
             variant="outline"
@@ -118,7 +125,6 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
             <Pause className="w-3 h-3 mr-1" /> Pause
           </Button>
         )}
-
         <Button
           variant="destructive"
           size="sm"
@@ -134,14 +140,20 @@ export function ReplyRecorder({ id, onSave, existingBlob }: ReplyRecorderProps) 
 
   return (
     <div className="mt-4">
-      <Button
-        onClick={handleStart}
-        variant="outline"
-        className="w-full border-primary/20 hover:border-primary hover:bg-primary/5 text-primary"
-        data-testid={`button-record-${id}`}
-      >
-        <Mic className="w-4 h-4 mr-2" /> Record Reply
-      </Button>
+      {isGloballyRecording ? (
+        <div className="w-full py-2 px-3 text-xs text-center text-muted-foreground bg-muted/40 rounded-lg border border-dashed">
+          Finish the current recording before starting another
+        </div>
+      ) : (
+        <Button
+          onClick={handleStart}
+          variant="outline"
+          className="w-full border-primary/20 hover:border-primary hover:bg-primary/5 text-primary"
+          data-testid={`button-record-${id}`}
+        >
+          <Mic className="w-4 h-4 mr-2" /> Record Reply
+        </Button>
+      )}
     </div>
   );
 }
