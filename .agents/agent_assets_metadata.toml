@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "Kc6sWFYmxE3wy3K4HWqLZ"
+uri = "file://exports/voiceup-project.zip"
+type = "unspecified"
+title = "VoiceUP — full project with setup instructions"

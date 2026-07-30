@@ -1,16 +1,20 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useCallback } from "react";
 import { AudioUpload } from "@/components/audio-upload";
-import { AudioPlayer, AudioSegment } from "@/components/audio-player";
+import { AudioPlayer, AudioPlayerHandle, AudioSegment } from "@/components/audio-player";
 import { TopicCard } from "@/components/topic-card";
 import { ReplyRecorder } from "@/components/reply-recorder";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Topic } from "@workspace/api-client-react/src/generated/api.schemas";
 import {
   Loader2, Download, Share2, FileAudio, RotateCcw,
-  Play, Pause, PlayCircle,
+  Play, Pause, PlayCircle, Layers, MessageSquare, Combine, ListChecks,
 } from "lucide-react";
-import { createWavFile } from "@/lib/audio-utils";
+import { createWavFile, shareOrDownloadBlob, buildReactionsMix, buildCombinedAudio } from "@/lib/audio-utils";
+import { SharePreview } from "@/components/share-preview";
+import { useLiveReact, LiveReaction } from "@/hooks/use-live-react";
 
 export default function Home() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -23,14 +27,68 @@ export default function Home() {
   const [replies, setReplies] = useState<Record<string, Blob>>({});
   const [replyUrls, setReplyUrls] = useState<Record<string, string>>({});
   const [downloadDone, setDownloadDone] = useState(false);
-
-  // One recording at a time
   const [activeRecordingId, setActiveRecordingId] = useState<string | null>(null);
-
-  // Reply playback
   const [playingReplyId, setPlayingReplyId] = useState<string | null>(null);
   const [isPlayingAll, setIsPlayingAll] = useState(false);
   const replyAudioRefs = useRef<Record<string, HTMLAudioElement | null>>({});
+
+  // ── AudioPlayer imperative handle ─────────────────────────────────────────
+  const audioPlayerRef = useRef<AudioPlayerHandle>(null);
+
+  // ── Live react state ─────────────────────────────────────────────────────
+  const [liveReactEnabled, setLiveReactEnabled] = useState<Record<string, boolean>>({});
+  const [liveReactions, setLiveReactions] = useState<Record<string, LiveReaction[]>>({});
+  const [activeLiveReactTopicId, setActiveLiveReactTopicId] = useState<string | null>(null);
+
+  /**
+   * Guard flag: true while the live-react engine is deliberately pausing the
+   * player to record a reaction. Prevents handlePlaybackStopped from treating
+   * that pause as a terminal "user stopped playback" event.
+   */
+  const liveReactPausingRef = useRef(false);
+
+  const handleReactionCaptured = useCallback((reaction: LiveReaction) => {
+    setActiveLiveReactTopicId((id) => {
+      if (id) {
+        setLiveReactions((prev) => ({
+          ...prev,
+          [id]: [...(prev[id] ?? []), reaction],
+        }));
+      }
+      return id;
+    });
+  }, []);
+
+  const { isSessionActive, isCapturing, startSession, stopSession, sensitivity, setSensitivity } = useLiveReact({
+    onPausePlayback: () => {
+      liveReactPausingRef.current = true;
+      audioPlayerRef.current?.pause();
+      // Reset after the pause event has propagated through React's event loop
+      setTimeout(() => { liveReactPausingRef.current = false; }, 0);
+    },
+    onResumePlayback: () => audioPlayerRef.current?.resume(),
+    getCurrentPlaybackTime: () => audioPlayerRef.current?.getCurrentTime() ?? 0,
+    onReactionCaptured: handleReactionCaptured,
+  });
+
+  // ── Bottom combiner selection ─────────────────────────────────────────────
+  const [selectedSegmentIds, setSelectedSegmentIds] = useState<Set<string>>(new Set());
+  const [combinerSharing, setCombinerSharing] = useState<string | null>(null); // variant being generated
+  const [combinerPreview, setCombinerPreview] = useState<{
+    variant: "reactions-mix" | "response-only" | "combined";
+    blob: Blob | null;
+    filename: string;
+    label: string;
+  } | null>(null);
+
+  const toggleSegmentSelection = (id: string) => {
+    setSelectedSegmentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   // Replies in topic order, full reply last
   const orderedReplyIds = [
@@ -39,11 +97,8 @@ export default function Home() {
   ];
 
   const resetToHome = () => {
-    // Stop any playing reply
-    if (playingReplyId) {
-      replyAudioRefs.current[playingReplyId]?.pause();
-    }
-    // Revoke blob URLs
+    if (playingReplyId) replyAudioRefs.current[playingReplyId]?.pause();
+    stopSession();
     Object.values(replyUrls).forEach((u) => URL.revokeObjectURL(u));
     setAudioUrl(null);
     setIsTranscribing(false);
@@ -58,21 +113,19 @@ export default function Home() {
     setActiveRecordingId(null);
     setPlayingReplyId(null);
     setIsPlayingAll(false);
+    setLiveReactEnabled({});
+    setLiveReactions({});
+    setActiveLiveReactTopicId(null);
+    setSelectedSegmentIds(new Set());
+    setCombinerPreview(null);
   };
 
-  /** Read audio duration from the browser before calling the API. */
   const getAudioDuration = (file: File): Promise<number | null> =>
     new Promise((resolve) => {
       const audio = new Audio();
       const url = URL.createObjectURL(file);
-      audio.addEventListener("loadedmetadata", () => {
-        URL.revokeObjectURL(url);
-        resolve(isFinite(audio.duration) ? audio.duration : null);
-      });
-      audio.addEventListener("error", () => {
-        URL.revokeObjectURL(url);
-        resolve(null);
-      });
+      audio.addEventListener("loadedmetadata", () => { URL.revokeObjectURL(url); resolve(isFinite(audio.duration) ? audio.duration : null); });
+      audio.addEventListener("error", () => { URL.revokeObjectURL(url); resolve(null); });
       audio.src = url;
     });
 
@@ -84,20 +137,20 @@ export default function Home() {
     setActiveSegment(null);
     setActiveTopicTitle(null);
     setDownloadDone(false);
+    setLiveReactEnabled({});
+    setLiveReactions({});
+    setSelectedSegmentIds(new Set());
 
     try {
       const formData = new FormData();
       formData.append("audio", uploadedFile);
-
       const [duration, transcribeRes] = await Promise.all([
         getAudioDuration(uploadedFile),
         fetch("/api/voiceup/transcribe", { method: "POST", body: formData }),
       ]);
-
       const transcribeData: { transcript: string } = transcribeRes.ok
         ? await transcribeRes.json()
         : { transcript: "" };
-
       setTranscript(transcribeData.transcript);
       setIsTranscribing(false);
       setIsSegmenting(true);
@@ -107,7 +160,6 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ transcript: transcribeData.transcript, duration }),
       });
-
       const segmentData = segmentRes.ok ? await segmentRes.json() : { topics: [] };
       setTopics(segmentData.topics ?? []);
       setIsSegmenting(false);
@@ -117,14 +169,35 @@ export default function Home() {
     }
   };
 
-  const handlePlaySegment = (start: number, end: number | null, title: string) => {
+  const handlePlaySegment = async (start: number, end: number | null, title: string, topicId: string) => {
+    // Stop any active live react session first
+    if (isSessionActive) stopSession();
+
     setActiveSegment({ start, end });
     setActiveTopicTitle(title);
+
+    // Start live react if enabled for this topic
+    if (liveReactEnabled[topicId]) {
+      setActiveLiveReactTopicId(topicId);
+      await startSession();
+    } else {
+      setActiveLiveReactTopicId(null);
+    }
   };
 
   const handleUserInteraction = () => {
     setActiveSegment(null);
     setActiveTopicTitle(null);
+    if (isSessionActive) stopSession();
+    setActiveLiveReactTopicId(null);
+  };
+
+  const handlePlaybackStopped = () => {
+    // Ignore pauses that the live-react engine itself triggered to record a
+    // reaction — those are not terminal stops.
+    if (liveReactPausingRef.current) return;
+    if (isSessionActive) stopSession();
+    setActiveLiveReactTopicId(null);
   };
 
   const handleSaveReply = (id: string, blob: Blob) => {
@@ -135,8 +208,23 @@ export default function Home() {
     });
   };
 
-  // ── Reply playback ────────────────────────────────────────────────────────
+  const handleToggleLiveReact = (topicId: string, enabled: boolean) => {
+    setLiveReactEnabled((prev) => ({ ...prev, [topicId]: enabled }));
+    // If we're disabling and a session is active for this topic, stop it
+    if (!enabled && activeLiveReactTopicId === topicId && isSessionActive) {
+      stopSession();
+      setActiveLiveReactTopicId(null);
+    }
+  };
 
+  const handleDeleteReaction = (topicId: string, reactionId: string) => {
+    setLiveReactions((prev) => ({
+      ...prev,
+      [topicId]: (prev[topicId] ?? []).filter((r) => r.id !== reactionId),
+    }));
+  };
+
+  // ── Reply playback ─────────────────────────────────────────────────────────
   const stopCurrentReply = () => {
     if (playingReplyId) {
       const el = replyAudioRefs.current[playingReplyId];
@@ -187,15 +275,13 @@ export default function Home() {
     setPlayingReplyId(null);
   };
 
-  // ── Combine audio ─────────────────────────────────────────────────────────
-
+  // ── Combine all replies (legacy: right panel) ─────────────────────────────
   const combineReplies = async (): Promise<Blob | null> => {
     const orderedBlobs: Blob[] = [];
     topics.forEach((t) => { if (replies[t.id]) orderedBlobs.push(replies[t.id]); });
     if (replies["full"]) orderedBlobs.push(replies["full"]);
     if (orderedBlobs.length === 0) return null;
-
-    const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const audioContext = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
     const buffers = await Promise.all(
       orderedBlobs.map(async (blob) => {
         const ab = await blob.arrayBuffer();
@@ -209,12 +295,7 @@ export default function Home() {
     try {
       const wavBlob = await combineReplies();
       if (!wavBlob) return;
-      const url = URL.createObjectURL(wavBlob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "voiceup-reply.wav";
-      a.click();
-      URL.revokeObjectURL(url);
+      await shareOrDownloadBlob(wavBlob, "voiceup-reply.wav", "My VoiceUP Reply");
       setDownloadDone(true);
     } catch {
       alert("Failed to combine audio files.");
@@ -224,26 +305,8 @@ export default function Home() {
   const handleWhatsAppShare = async () => {
     try {
       const wavBlob = await combineReplies();
-      if (!wavBlob) {
-        alert("No replies recorded yet.");
-        return;
-      }
-
-      const file = new File([wavBlob], "voiceup-reply.wav", { type: "audio/wav" });
-
-      // Use native share sheet (iOS/Android) which includes WhatsApp
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: "My VoiceUP Reply" });
-      } else {
-        // Desktop fallback: download the file + guide
-        const url = URL.createObjectURL(wavBlob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "voiceup-reply.wav";
-        a.click();
-        URL.revokeObjectURL(url);
-        alert("File downloaded. Open WhatsApp and attach the file to send your reply.");
-      }
+      if (!wavBlob) { alert("No replies recorded yet."); return; }
+      await shareOrDownloadBlob(wavBlob, "voiceup-reply.wav", "My VoiceUP Reply");
       setDownloadDone(true);
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
@@ -252,8 +315,78 @@ export default function Home() {
     }
   };
 
-  // ── Render ────────────────────────────────────────────────────────────────
+  // ── Bottom combiner ───────────────────────────────────────────────────────
+  const selectedTopics = topics.filter((t) => selectedSegmentIds.has(t.id));
 
+  const handleCombinerShare = async (variant: "reactions-mix" | "response-only" | "combined") => {
+    if (!audioUrl || selectedTopics.length === 0) return;
+    // Toggle off if the same variant's preview is already open
+    if (combinerPreview?.variant === variant) {
+      setCombinerPreview(null);
+      return;
+    }
+    setCombinerSharing(variant);
+    const label =
+      variant === "reactions-mix"
+        ? "Reactions mixed into originals"
+        : variant === "response-only"
+        ? "My responses only"
+        : "Full combined note";
+    const variantSlug = variant === "reactions-mix" ? "reactions" : variant === "response-only" ? "responses" : "combined";
+    setCombinerPreview({ variant, blob: null, filename: `voiceup-${variantSlug}-combined.wav`, label });
+    try {
+      const segmentBlobs: Blob[] = [];
+
+      for (const topic of selectedTopics) {
+        const start = topic.start_time ?? 0;
+        const end = topic.end_time ?? null;
+        const reactions = liveReactions[topic.id] ?? [];
+        const response = replies[topic.id] ?? null;
+
+        let segBlob: Blob;
+        if (variant === "reactions-mix") {
+          segBlob = await buildReactionsMix(audioUrl, start, end, reactions);
+        } else if (variant === "response-only") {
+          if (!response) continue;
+          segBlob = response;
+        } else {
+          segBlob = await buildCombinedAudio(audioUrl, start, end, reactions, response);
+        }
+        segmentBlobs.push(segBlob);
+      }
+
+      // Also include the full reply blob for response-only or combined
+      if (variant === "response-only" || variant === "combined") {
+        if (replies["full"]) segmentBlobs.push(replies["full"]);
+      }
+
+      if (segmentBlobs.length === 0) {
+        setCombinerPreview(null);
+        alert("No audio to combine for the selected segments with this option.");
+        return;
+      }
+
+      // Concatenate all segment blobs via AudioContext
+      const audioContext = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      const buffers = await Promise.all(
+        segmentBlobs.map(async (b) => {
+          const ab = await b.arrayBuffer();
+          return audioContext.decodeAudioData(ab);
+        })
+      );
+      const combined = createWavFile(buffers);
+      await audioContext.close();
+
+      setCombinerPreview({ variant, blob: combined, filename: `voiceup-${variantSlug}-combined.wav`, label });
+    } catch {
+      setCombinerPreview(null);
+      alert("Failed to combine selected segments.");
+    } finally {
+      setCombinerSharing(null);
+    }
+  };
+
+  // ── Render ────────────────────────────────────────────────────────────────
   return (
     <div className="min-h-screen bg-background text-foreground pb-20">
       {/* Hidden audio elements for reply playback */}
@@ -264,7 +397,6 @@ export default function Home() {
           src={url}
           onEnded={() => handleReplyEnded(id)}
           onPause={() => {
-            // Only clear playingReplyId if not mid-play-all
             if (!isPlayingAll) setPlayingReplyId((prev) => (prev === id ? null : prev));
           }}
         />
@@ -309,10 +441,12 @@ export default function Home() {
               </span>
             </div>
             <AudioPlayer
+              ref={audioPlayerRef}
               url={audioUrl}
               segment={activeSegment}
               label={activeTopicTitle}
               onUserInteraction={handleUserInteraction}
+              onPlaybackStopped={handlePlaybackStopped}
             />
           </div>
         </div>
@@ -354,24 +488,164 @@ export default function Home() {
                     <div className="p-4 bg-muted/5">
                       <TabsContent value="topics" className="mt-0 space-y-0">
                         {topics.length > 0 ? (
-                          topics.map((topic) => (
-                            <TopicCard
-                              key={topic.id}
-                              topic={topic}
-                              onPlaySegment={(start, end) => handlePlaySegment(start, end, topic.title)}
-                              onSaveReply={handleSaveReply}
-                              existingReply={replies[topic.id]}
-                              activeRecordingId={activeRecordingId}
-                              onRecordingStart={setActiveRecordingId}
-                              onRecordingStop={() => setActiveRecordingId(null)}
-                            />
-                          ))
+                          <>
+                            {topics.map((topic) => (
+                              <TopicCard
+                                key={topic.id}
+                                topic={topic}
+                                onPlaySegment={(start, end) =>
+                                  handlePlaySegment(start, end, topic.title, topic.id)
+                                }
+                                onSaveReply={handleSaveReply}
+                                existingReply={replies[topic.id]}
+                                activeRecordingId={activeRecordingId}
+                                onRecordingStart={setActiveRecordingId}
+                                onRecordingStop={() => setActiveRecordingId(null)}
+                                liveReactEnabled={!!liveReactEnabled[topic.id]}
+                                onToggleLiveReact={(enabled) => handleToggleLiveReact(topic.id, enabled)}
+                                liveReactions={liveReactions[topic.id] ?? []}
+                                isLiveReactSessionActive={
+                                  isSessionActive && activeLiveReactTopicId === topic.id
+                                }
+                                isCapturingReaction={
+                                  isCapturing && activeLiveReactTopicId === topic.id
+                                }
+                                onDeleteReaction={(reactionId) =>
+                                  handleDeleteReaction(topic.id, reactionId)
+                                }
+                                micSensitivity={sensitivity}
+                                onMicSensitivityChange={setSensitivity}
+                                audioUrl={audioUrl}
+                              />
+                            ))}
+
+                            {/* ── Bottom combiner ──────────────────────────── */}
+                            {topics.length > 1 && (
+                              <div className="mt-6 border rounded-xl overflow-hidden shadow-sm bg-card">
+                                <div className="border-b px-4 py-3 bg-muted/20 flex items-center gap-2">
+                                  <ListChecks className="w-4 h-4 text-muted-foreground" />
+                                  <h3 className="font-semibold text-sm">Combine Selected Segments</h3>
+                                </div>
+                                <div className="p-4 space-y-4">
+                                  <p className="text-xs text-muted-foreground">
+                                    Select segments to combine, then choose how to share.
+                                  </p>
+
+                                  {/* Segment checkboxes */}
+                                  <div className="space-y-2">
+                                    {topics.map((topic) => {
+                                      const hasContent =
+                                        (liveReactions[topic.id]?.length ?? 0) > 0 ||
+                                        !!replies[topic.id];
+                                      return (
+                                        <div
+                                          key={topic.id}
+                                          className="flex items-center gap-2.5 p-2.5 rounded-lg border border-border/50 bg-muted/10"
+                                        >
+                                          <Checkbox
+                                            id={`combiner-check-${topic.id}`}
+                                            checked={selectedSegmentIds.has(topic.id)}
+                                            onCheckedChange={() => toggleSegmentSelection(topic.id)}
+                                            data-testid={`checkbox-combiner-${topic.id}`}
+                                          />
+                                          <Label
+                                            htmlFor={`combiner-check-${topic.id}`}
+                                            className="text-sm flex-1 cursor-pointer"
+                                          >
+                                            {topic.title}
+                                          </Label>
+                                          {hasContent && (
+                                            <span className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                                              {[
+                                                (liveReactions[topic.id]?.length ?? 0) > 0 && "reactions",
+                                                replies[topic.id] && "reply",
+                                              ]
+                                                .filter(Boolean)
+                                                .join(" + ")}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {selectedSegmentIds.size > 0 && (
+                                    <div className="pt-3 border-t space-y-2">
+                                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                                        Share {selectedSegmentIds.size} segment{selectedSegmentIds.size > 1 ? "s" : ""} as
+                                      </p>
+
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="w-full justify-start text-xs h-9"
+                                        onClick={() => handleCombinerShare("reactions-mix")}
+                                        disabled={combinerSharing !== null}
+                                        data-testid="button-combiner-reactions-mix"
+                                      >
+                                        {combinerSharing === "reactions-mix" ? (
+                                          <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
+                                        ) : (
+                                          <Layers className="w-3.5 h-3.5 mr-2 text-violet-500" />
+                                        )}
+                                        Reactions mixed into originals
+                                      </Button>
+
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="w-full justify-start text-xs h-9"
+                                        onClick={() => handleCombinerShare("response-only")}
+                                        disabled={combinerSharing !== null}
+                                        data-testid="button-combiner-response-only"
+                                      >
+                                        {combinerSharing === "response-only" ? (
+                                          <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
+                                        ) : (
+                                          <MessageSquare className="w-3.5 h-3.5 mr-2 text-blue-500" />
+                                        )}
+                                        My responses only
+                                      </Button>
+
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="w-full justify-start text-xs h-9"
+                                        onClick={() => handleCombinerShare("combined")}
+                                        disabled={combinerSharing !== null}
+                                        data-testid="button-combiner-combined"
+                                      >
+                                        {combinerSharing === "combined" ? (
+                                          <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
+                                        ) : (
+                                          <Combine className="w-3.5 h-3.5 mr-2 text-emerald-500" />
+                                        )}
+                                        Full combined note
+                                      </Button>
+
+                                      {combinerPreview && (
+                                        <SharePreview
+                                          label={combinerPreview.label}
+                                          blob={combinerPreview.blob}
+                                          filename={combinerPreview.filename}
+                                          shareTitle="My VoiceUP Combined Note"
+                                          onClose={() => setCombinerPreview(null)}
+                                          testId={`combiner-${combinerPreview.variant}`}
+                                        />
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </>
                         ) : (
                           <div className="text-center py-8 text-muted-foreground">
                             No topics detected in this audio.
                           </div>
                         )}
                       </TabsContent>
+
                       <TabsContent value="full" className="mt-0">
                         <div className="prose prose-sm max-w-none dark:prose-invert mb-6 p-4 bg-background rounded-lg border">
                           <p>{transcript}</p>
@@ -445,45 +719,27 @@ export default function Home() {
                             <div
                               key={id}
                               className={`p-3 rounded-lg border transition-colors ${
-                                isPlaying
-                                  ? "bg-primary/5 border-primary/30"
-                                  : "bg-muted/30 border-border/50"
+                                isPlaying ? "bg-primary/5 border-primary/30" : "bg-muted/30 border-border/50"
                               }`}
                             >
                               <div className="flex items-center gap-2">
-                                {/* Play/pause button */}
                                 <button
                                   onClick={() => toggleReply(id)}
                                   className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
-                                    isPlaying
-                                      ? "bg-primary text-primary-foreground"
-                                      : "bg-secondary hover:bg-primary/10"
+                                    isPlaying ? "bg-primary text-primary-foreground" : "bg-secondary hover:bg-primary/10"
                                   }`}
                                   data-testid={`button-play-reply-${id}`}
                                 >
-                                  {isPlaying ? (
-                                    <Pause className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Play className="w-3.5 h-3.5 ml-0.5" />
-                                  )}
+                                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
                                 </button>
-
-                                {/* Title */}
-                                <span className="text-sm font-medium flex-1 min-w-0 truncate">
-                                  {title}
-                                </span>
-
-                                {/* Now playing indicator */}
+                                <span className="text-sm font-medium flex-1 min-w-0 truncate">{title}</span>
                                 {isPlaying && (
                                   <div className="flex gap-0.5 items-end h-4 flex-shrink-0">
                                     {[1, 2, 3].map((i) => (
                                       <div
                                         key={i}
                                         className="w-1 bg-primary rounded-full animate-pulse"
-                                        style={{
-                                          height: `${[60, 100, 75][i - 1]}%`,
-                                          animationDelay: `${i * 0.15}s`,
-                                        }}
+                                        style={{ height: `${[60, 100, 75][i - 1]}%`, animationDelay: `${i * 0.15}s` }}
                                       />
                                     ))}
                                   </div>
